@@ -26,7 +26,7 @@ final class Store {
     var macReadyOnly: Bool { didSet { D.set(macReadyOnly, forKey: "macReadyOnly") } }
     var includeVariants: Bool { didSet { D.set(includeVariants, forKey: "includeVariants"); updateBadge() } }
     var unreadOnly: Bool { didSet { D.set(unreadOnly, forKey: "unreadOnly") } }
-    /// Notify about newly released models that match the current filters.
+    /// Notify about every newly released model. The filters only affect the list.
     var notify: Bool { didSet { D.set(notify, forKey: "notify") } }
     var search = ""
     let minLikes = 5
@@ -202,11 +202,11 @@ final class Store {
 
     private func notifyAboutArrivals() {
         let before = D.dictionary(forKey: "announced") as? [String: Double]
-        let (arrived, announced) = Arrivals.pick(items.filter { $0.likes >= minLikes }, announced: before ?? [:], now: .now)
+        let (arrived, announced) = Arrivals.pick(items.filter { $0.likes >= minLikes && !$0.isVariant }, announced: before ?? [:], now: .now)
         D.set(announced, forKey: "announced")
         updateBadge()
         guard notify, before != nil else { return } // the first refresh only takes stock
-        Notifier.shared.post(arrived.filter { passesFilters($0) && (category == nil || $0.category == category) && isNew($0) })
+        Notifier.shared.post(arrived.filter(isNew))
     }
 
     func refresh() async {

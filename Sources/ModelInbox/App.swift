@@ -111,7 +111,7 @@ struct NotifyCard: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(waiting ? "Choose Options, then Allow" : "Get notified about new models?")
                             .font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.ink)
-                        Text(waiting ? "In the macOS banner at the top right of your screen." : "Only the ones that match your filters.")
+                        Text(waiting ? "In the macOS banner at the top right of your screen." : "When one comes out, whatever your filters.")
                             .font(.system(size: 11)).foregroundStyle(Palette.dim)
                     }
                     .lineLimit(1).fixedSize().frame(maxWidth: .infinity, alignment: .leading)
@@ -213,7 +213,7 @@ struct Footer: View {
                 Image(systemName: store.notify ? "bell.fill" : "bell.slash").font(.system(size: 11, weight: .semibold))
             }
             .buttonStyle(.plain).foregroundStyle(store.notify ? Palette.ink.opacity(0.8) : Palette.dim)
-            .help(store.notify ? "Notifications on: new models matching your filters" : "Notify me about new models")
+            .help(store.notify ? "Notifications on: all new models, whatever your filters" : "Notify me about new models")
             .accessibilityLabel("Notifications").accessibilityValue(store.notify ? "On" : "Off")
             if let e = store.error { Text(e).foregroundStyle(.orange) }
             if store.loading { Text("Updating…") }
@@ -501,7 +501,7 @@ struct SettingsView: View {
             Toggle(isOn: Binding(get: { store.notify }, set: { v in Task { await store.setNotify(v) } })) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Notify me about new models").font(.system(size: 13, weight: .semibold))
-                    Text("Released in the last 24 hours and matching your filters.")
+                    Text("All new releases, whatever your filters. Variants are left out.")
                         .font(.system(size: 11)).foregroundStyle(Palette.dim)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
