@@ -111,7 +111,7 @@ struct NotifyCard: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(waiting ? "Choose Options, then Allow" : "Get notified about new models?")
                             .font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.ink)
-                        Text(waiting ? "In the macOS banner at the top right of your screen." : "When one comes out, whatever your filters.")
+                        Text(waiting ? "In the macOS banner at the top right of your screen." : "From established accounts, and any that get popular.")
                             .font(.system(size: 11)).foregroundStyle(Palette.dim)
                     }
                     .lineLimit(1).fixedSize().frame(maxWidth: .infinity, alignment: .leading)
@@ -179,14 +179,20 @@ struct Header: View {
             }
             .scrollIndicators(.never)
             .padding(.horizontal, -Header.inset) // scrolls right up to the window edges
-            HStack(spacing: 6) {
-                Toggle2(title: "Unread", symbol: "circle.fill", on: $store.unreadOnly)
-                Toggle2(title: "Commercial use allowed", symbol: "checkmark.seal.fill", on: $store.commercialOnly)
-                Toggle2(title: "Mac-ready", symbol: "laptopcomputer", on: $store.macReadyOnly)
-                    .help("Has MLX, Core ML or GGUF files")
-                Toggle2(title: "Variants", symbol: "square.on.square", on: $store.includeVariants)
-                    .help("Include quantized copies, finetunes and LoRAs")
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    Toggle2(title: "Unread", symbol: "circle.fill", on: $store.unreadOnly)
+                    Toggle2(title: "Commercial use allowed", symbol: "checkmark.seal.fill", on: $store.commercialOnly)
+                    Toggle2(title: "Mac-ready", symbol: "laptopcomputer", on: $store.macReadyOnly)
+                        .help("Has MLX, Core ML or GGUF files")
+                    Toggle2(title: "Variants", symbol: "square.on.square", on: $store.includeVariants)
+                        .help("Include quantized copies, finetunes and LoRAs")
+                    FollowersMenu(minimum: $store.minFollowers)
+                }
+                .padding(.horizontal, Header.inset)
             }
+            .scrollIndicators(.never)
+            .padding(.horizontal, -Header.inset)
         }
     }
 }
@@ -213,7 +219,7 @@ struct Footer: View {
                 Image(systemName: store.notify ? "bell.fill" : "bell.slash").font(.system(size: 11, weight: .semibold))
             }
             .buttonStyle(.plain).foregroundStyle(store.notify ? Palette.ink.opacity(0.8) : Palette.dim)
-            .help(store.notify ? "Notifications on: all new models, whatever your filters" : "Notify me about new models")
+            .help(store.notify ? "Notifications on, whatever your filters" : "Notify me about new models")
             .accessibilityLabel("Notifications").accessibilityValue(store.notify ? "On" : "Off")
             if let e = store.error { Text(e).foregroundStyle(.orange) }
             if store.loading { Text("Updating…") }
@@ -224,6 +230,10 @@ struct Footer: View {
                     .animation(store.loading ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default, value: store.loading)
             }
             .buttonStyle(.plain).foregroundStyle(Palette.dim).help("Refresh (⌘R)").accessibilityLabel("Refresh").disabled(store.loading)
+            SettingsLink {
+                Image(systemName: "gearshape.fill").font(.system(size: 11, weight: .semibold))
+            }
+            .buttonStyle(.plain).foregroundStyle(Palette.dim).help("Settings (⌘,)").accessibilityLabel("Settings")
         }
         .font(.system(size: 11, weight: .medium)).foregroundStyle(Palette.dim).lineLimit(1)
     }
@@ -265,6 +275,37 @@ struct Chip: View {
         .buttonStyle(.plain)
         .onHover { hover = $0 }
     }
+}
+
+/// The minimum number of followers, always visible because it hides most uploads.
+struct FollowersMenu: View {
+    @Binding var minimum: Int
+    @State private var hover = false
+
+    var body: some View {
+        let on = minimum != Store.defaultFollowers
+        Menu {
+            Picker("Made by accounts with", selection: $minimum) {
+                ForEach(Store.followerSteps, id: \.self) { Text(Self.label($0)).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "person.2.fill").font(.system(size: 10, weight: .bold))
+                Text(Self.label(minimum)).font(.system(size: 12, weight: .semibold))
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).opacity(0.6)
+            }
+            .foregroundStyle(on ? Color.black : Palette.ink.opacity(0.8))
+            .padding(.horizontal, 11).frame(height: 28)
+            .background(Capsule().fill(on ? Color.white : hover ? Palette.hover : Palette.faint))
+            .contentShape(Capsule())
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .onHover { hover = $0 }
+        .help(minimum == 0 ? "Shows every upload" : "Shows models from accounts with \(minimum.formatted())+ followers on Hugging Face, and any model with \(Store.popularLikes)+ likes")
+    }
+
+    static func label(_ n: Int) -> String { n == 0 ? "Everyone" : "\(n.formatted())+ followers" }
 }
 
 struct Toggle2: View {
@@ -501,11 +542,24 @@ struct SettingsView: View {
             Toggle(isOn: Binding(get: { store.notify }, set: { v in Task { await store.setNotify(v) } })) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Notify me about new models").font(.system(size: 13, weight: .semibold))
-                    Text("All new releases, whatever your filters. Variants are left out.")
+                    Text("Whatever your filters. Variants are left out.")
                         .font(.system(size: 11)).foregroundStyle(Palette.dim)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("From").font(.system(size: 13, weight: .semibold))
+                    Text(store.notifyMinFollowers == 0 ? "Every upload. Expect dozens a day." : "Right after release. From smaller accounts once a model has \(Store.popularLikes) likes.")
+                        .font(.system(size: 11)).foregroundStyle(Palette.dim).fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Picker("", selection: Binding(get: { store.notifyMinFollowers }, set: { store.notifyMinFollowers = $0 })) {
+                    ForEach(Store.followerSteps, id: \.self) { Text(FollowersMenu.label($0)).tag($0) }
+                }
+                .labelsHidden().fixedSize()
+            }
+            .disabled(!store.notify).opacity(store.notify ? 1 : 0.5)
             if store.permissionIssue == .denied {
                 TextButton(title: "Allow notifications in System Settings…") { Notifier.openSystemSettings() }
                     .font(.system(size: 11, weight: .medium))

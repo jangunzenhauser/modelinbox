@@ -29,7 +29,16 @@ final class Store {
     /// Notify about every newly released model. The filters only affect the list.
     var notify: Bool { didSet { D.set(notify, forKey: "notify") } }
     var search = ""
-    let minLikes = 5
+    /// The list shows models from accounts with at least this many followers, and any model that got popular anyway.
+    var minFollowers: Int { didSet { D.set(minFollowers, forKey: "minFollowers"); updateBadge(); Task { await updateFollowers() } } }
+    /// Notifications have their own minimum, so changing the list never silences them.
+    var notifyMinFollowers: Int { didSet { D.set(notifyMinFollowers, forKey: "notifyMinFollowers"); takeStock(afresh: true) } }
+    static let followerSteps = [0, 10, 100, 1000]
+    static let defaultFollowers = 100
+    /// With this many likes a model counts as popular, whoever made it.
+    static let popularLikes = 20
+    private var followers = Followers(contentsOf: Store.followersURL)
+    private var lookingUp = false
 
     /// Read state, like email: a new release is unread until opened or marked read.
     /// Models released more than a week before the first launch start out read.
@@ -44,6 +53,8 @@ final class Store {
         return d
     }()
     private static var cacheURL: URL { dir.appendingPathComponent("cache.json") }
+    private static var followersURL: URL { dir.appendingPathComponent("followers.json") }
+    private static let agent = "ModelInbox/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0")"
 
     init() {
         category = Category(rawValue: D.string(forKey: "category") ?? "")
@@ -53,6 +64,8 @@ final class Store {
         includeVariants = D.bool(forKey: "includeVariants")
         unreadOnly = D.bool(forKey: "unreadOnly")
         notify = D.bool(forKey: "notify")
+        minFollowers = D.object(forKey: "minFollowers") as? Int ?? Self.defaultFollowers
+        notifyMinFollowers = D.object(forKey: "notifyMinFollowers") as? Int ?? Self.defaultFollowers
         seen = Set(D.stringArray(forKey: "seen") ?? [])
         keptUnread = Set(D.stringArray(forKey: "keptUnread") ?? [])
         unreadSince = D.object(forKey: "unreadSince") as? Date ?? Date().addingTimeInterval(-7 * 86_400)
@@ -122,11 +135,14 @@ final class Store {
     }
 
     private func passesFilters(_ m: Item) -> Bool {
-        m.likes >= minLikes
+        isNotable(m)
             && (includeVariants || !m.isVariant)
             && (!commercialOnly || m.license.allowsCommercial)
             && (!macReadyOnly || m.macReady)
     }
+
+    private func hasFollowers(_ m: Item, _ minimum: Int) -> Bool { minimum == 0 || (followers[m.org] ?? 0) >= minimum }
+    private func isNotable(_ m: Item) -> Bool { m.likes >= Self.popularLikes || hasFollowers(m, minFollowers) }
 
     struct Snapshot {
         var feed: [Item] = []
@@ -158,9 +174,9 @@ final class Store {
     }
 
     func isNew(_ m: Item) -> Bool { !seen.contains(m.id) && (m.created > unreadSince || keptUnread.contains(m.id)) }
-    /// For the Dock badge. Leaves out what the feed hides by default: few likes and, unless shown, variants.
+    /// For the Dock badge. Leaves out what the feed hides by default: small accounts and, unless shown, variants.
     var unreadCount: Int {
-        items.lazy.filter { $0.likes >= self.minLikes && (self.includeVariants || !$0.isVariant) && self.isNew($0) }.count
+        items.lazy.filter { self.isNotable($0) && (self.includeVariants || !$0.isVariant) && self.isNew($0) }.count
     }
 
     func setRead(_ m: Item, _ read: Bool) {
@@ -169,8 +185,8 @@ final class Store {
     }
 
     func markAllSeen() {
-        // Not the ones still below the like minimum: they should show up as unread once they pass it.
-        seen.formUnion(items.lazy.filter { $0.likes >= self.minLikes && self.isNew($0) }.map(\.id))
+        // Not the ones still hidden by the followers minimum: they should show up as unread once they pass it.
+        seen.formUnion(items.lazy.filter { self.isNotable($0) && self.isNew($0) }.map(\.id))
         keptUnread = []
         saveSeen()
     }
@@ -200,13 +216,42 @@ final class Store {
         await refresh()
     }
 
-    private func notifyAboutArrivals() {
-        let before = D.dictionary(forKey: "announced") as? [String: Double]
-        let (arrived, announced) = Arrivals.pick(items.filter { $0.likes >= minLikes && !$0.isVariant }, announced: before ?? [:], now: .now)
-        D.set(announced, forKey: "announced")
+    /// Looks up the accounts whose followers decide whether a model shows up. Newest releases first, originals before variants.
+    private func updateFollowers() async {
+        guard !lookingUp, max(minFollowers, notifyMinFollowers) > 0 else { return }
+        lookingUp = true
+        defer { lookingUp = false }
+        let open = items.filter { $0.likes < Self.popularLikes }.sorted { $0.created > $1.created }
+        let due = followers.due((open.filter { !$0.isVariant } + open.filter(\.isVariant)).map(\.org))
+        guard !due.isEmpty else { return }
+        followers.add(await Followers.fetch(due, agent: Self.agent))
+        followers.save(to: Self.followersURL)
         updateBadge()
-        guard notify, before != nil else { return } // the first refresh only takes stock
+    }
+
+    private func notifyAboutArrivals() {
+        let first = D.object(forKey: "notifyFrom") == nil
+        let arrived = takeStock(afresh: first)
+        updateBadge()
+        guard notify, !first else { return } // the first refresh only takes stock
         Notifier.shared.post(arrived.filter(isNew))
+    }
+
+    /// Records every model that qualifies for a notification right now and returns the ones that are new to the record.
+    /// Followers count for models released from now on, popularity also for slightly older ones that take off later.
+    /// When the minimum changes, the record starts afresh, so existing models aren't announced in a pile.
+    @discardableResult
+    private func takeStock(afresh: Bool = false) -> [Item] {
+        guard !items.isEmpty else { return [] }
+        if afresh { D.set(Date(), forKey: "notifyFrom") }
+        let from = D.object(forKey: "notifyFrom") as? Date ?? .now
+        let before = afresh ? [:] : D.dictionary(forKey: "notified") as? [String: Double] ?? [:]
+        let worthy = items.filter {
+            !$0.isVariant && ($0.likes >= Self.popularLikes || ($0.created > from && hasFollowers($0, notifyMinFollowers)))
+        }
+        let (arrived, notified) = Arrivals.pick(worthy, announced: before, now: .now)
+        D.set(notified, forKey: "notified")
+        return arrived
     }
 
     func refresh() async {
@@ -224,12 +269,12 @@ final class Store {
                 urls.append(c.url!)
             }
         }
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+        let agent = Self.agent
         let results: [[HFModel]?] = await withTaskGroup(of: [HFModel]?.self) { group in
             for u in urls {
                 group.addTask {
                     var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-                    req.setValue("ModelInbox/\(version)", forHTTPHeaderField: "User-Agent")
+                    req.setValue(agent, forHTTPHeaderField: "User-Agent")
                     guard let (data, resp) = try? await URLSession.shared.data(for: req),
                           (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
                     return try? JSONDecoder().decode([HFModel].self, from: data)
@@ -259,6 +304,7 @@ final class Store {
             return raw.compactMap(Item.init)
         }.value
         lastUpdated = Date()
+        await updateFollowers()
         notifyAboutArrivals()
     }
 }

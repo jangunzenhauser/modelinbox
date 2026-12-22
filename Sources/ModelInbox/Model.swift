@@ -145,9 +145,10 @@ enum Category: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Decides which models are worth a notification: released in the last 24 hours, and each only once.
+/// Decides which models are worth a notification: each only once, when it first qualifies.
+/// Getting popular can take a few days, so this looks back two weeks; anything older isn't a new release.
 enum Arrivals {
-    static let window: TimeInterval = 86_400
+    static let window: TimeInterval = 14 * 86_400
 
     /// `announced` maps model IDs to release times, so old entries can be dropped.
     static func pick(_ items: [Item], announced: [String: Double], now: Date) -> (arrived: [Item], announced: [String: Double]) {

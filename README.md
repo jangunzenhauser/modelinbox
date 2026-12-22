@@ -11,7 +11,8 @@ Your inbox for new AI model releases. A free Mac app that shows new open AI mode
 - Lists models from Hugging Face by trending, newest or most liked
 - Keeps track of what you've read, like email
 - Filters by type, commercial use, and Mac-ready formats (MLX, Core ML, GGUF)
-- Notifies you about every new model, whatever your filters
+- Shows models from accounts with 100+ followers right after release, and any model that reaches 20 likes; choose everyone, 10, 100 or 1,000 followers
+- Notifies you about new models, whatever your filters, with its own followers minimum
 
 License labels are a quick guide based on each model's license tag. Always read the full license before you use a model.
 
