@@ -1,0 +1,2 @@
+// Optional: put DEVELOPMENT_TEAM = <your team> in Private/Signing.xcconfig (ignored by git) to sign builds.
+#include? "../Private/Signing.xcconfig"

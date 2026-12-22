@@ -1,0 +1,22 @@
+# Release setup, signing and website tooling stay local
+Private/
+*.p8
+*.p12
+*.pem
+*.cer
+*.mobileprovision
+*.provisionprofile
+.env*
+
+# Generated
+build/
+DerivedData/
+.build/
+*.xcodeproj/
+Config/Info.plist
+*.dmg
+
+# Local
+.DS_Store
+.claude/
+xcuserdata/

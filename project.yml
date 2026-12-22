@@ -1,0 +1,46 @@
+name: ModelInbox
+options:
+  bundleIdPrefix: de.jangunzenhauser
+  deploymentTarget: { macOS: "15.0" }
+configFiles:
+  Debug: Config/App.xcconfig
+  Release: Config/App.xcconfig
+settings:
+  base:
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "6.0"
+packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    from: 2.8.0
+targets:
+  ModelInbox:
+    type: application
+    platform: macOS
+    sources: [Sources/ModelInbox]
+    dependencies:
+      - package: Sparkle
+    settings:
+      base:
+        PRODUCT_NAME: Model Inbox
+        PRODUCT_MODULE_NAME: ModelInbox
+        PRODUCT_BUNDLE_IDENTIFIER: de.jangunzenhauser.modelinbox
+        ARCHS: "arm64 x86_64"
+        ONLY_ACTIVE_ARCH: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_CFBundleDisplayName: Model Inbox
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026 Jan Gunzenhauser"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    info:
+      path: Config/Info.plist
+      properties:
+        # Public half of the update signing key. Forks: use your own feed and key.
+        SUFeedURL: https://raw.githubusercontent.com/jangunzenhauser/modelinbox/main/appcast.xml
+        SUPublicEDKey: VYVgMsP3Ac5gh0DCpsCF2zaWDDfftdnJQuyDoXdcf+w=
+        SUEnableAutomaticChecks: true
+        SUScheduledCheckInterval: 86400
