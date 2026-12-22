@@ -3,6 +3,14 @@
     <channel>
         <title>Model Inbox</title>
         <item>
+            <title>1.0.2</title>
+            <pubDate>Tue, 22 Dec 2026 19:36:54 +0100</pubDate>
+            <sparkle:version>3</sparkle:version>
+            <sparkle:shortVersionString>1.0.2</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/jangunzenhauser/modelinbox/releases/download/v1.0.2/ModelInbox-1.0.2.dmg" length="1968640" type="application/octet-stream" sparkle:edSignature="au/sKdJ+7bHmRy3XYl2tRuR1O2puYaHC3Ha4ccDzWn9Q6lWcUoQUvTaOF5v4GyEbdBU/Rv4iFNT2r/MeE1cTCw=="/>
+        </item>
+        <item>
             <title>1.0.1</title>
             <pubDate>Tue, 22 Dec 2026 19:11:27 +0100</pubDate>
             <sparkle:version>2</sparkle:version>
