@@ -10,6 +10,9 @@ enum SortOrder: String, CaseIterable, Identifiable {
 
 @MainActor @Observable
 final class Store {
+    /// The window, the menus and the notifications all work on the same one.
+    static let shared = Store()
+
     private(set) var items: [Item] = []
     private(set) var loading = false
     private(set) var error: String?
@@ -18,6 +21,7 @@ final class Store {
     /// First launch: the app's own question, shown before macOS asks, because macOS asks only once.
     private(set) var offerNotify = false
     private(set) var lastUpdated: Date?
+    @ObservationIgnored private var failed = false
 
     // Filter settings, remembered between launches.
     var category: Category? { didSet { D.set(category?.rawValue ?? "all", forKey: "category") } }
@@ -39,6 +43,12 @@ final class Store {
     static let popularLikes = 20
     private var followers = Followers(contentsOf: Store.followersURL)
     private var lookingUp = false
+    private var macVersions = MacVersions(contentsOf: Store.macURL)
+    /// What "Mark all read" just did, as long as it can be undone.
+    private(set) var undo: (ids: Set<String>, count: Int)?
+    private var undoCount = 0
+    /// Counts up when the search field should take the keyboard.
+    var searchRequests = 0
 
     /// Read state, like email: a new release is unread until opened or marked read.
     /// Models released more than a week before the first launch start out read.
@@ -54,9 +64,10 @@ final class Store {
     }()
     private static var cacheURL: URL { dir.appendingPathComponent("cache.json") }
     private static var followersURL: URL { dir.appendingPathComponent("followers.json") }
-    private static let agent = "ModelInbox/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0")"
+    private static var macURL: URL { dir.appendingPathComponent("mac-versions.json") }
+    nonisolated private static let agent = "ModelInbox/\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0")"
 
-    init() {
+    private init() {
         category = Category(rawValue: D.string(forKey: "category") ?? "")
         sort = SortOrder(rawValue: D.string(forKey: "sort") ?? "") ?? .trending
         commercialOnly = D.bool(forKey: "commercialOnly")
@@ -76,7 +87,8 @@ final class Store {
         Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refreshIfStale()
-                try? await Task.sleep(for: .seconds(30 * 60))
+                // After a failure, such as no internet right after waking up, the next try comes soon.
+                try? await Task.sleep(for: .seconds(self?.failed == true ? 2 * 60 : 30 * 60))
             }
         }
     }
@@ -138,11 +150,19 @@ final class Store {
         isNotable(m)
             && (includeVariants || !m.isVariant)
             && (!commercialOnly || m.license.allowsCommercial)
-            && (!macReadyOnly || m.macReady)
+            && (!macReadyOnly || runsOnMac(m))
     }
 
+    var hasFilters: Bool { category != nil || commercialOnly || macReadyOnly || unreadOnly || !search.isEmpty }
+    func clearFilters() { category = nil; commercialOnly = false; macReadyOnly = false; unreadOnly = false; search = "" }
+
+    /// Has Mac files itself, or somebody has converted it.
+    func runsOnMac(_ m: Item) -> Bool { m.macReady || macVersions[m.id] != nil }
+    func macVersion(_ m: Item) -> String? { m.macReady ? nil : macVersions[m.id] }
+
     private func hasFollowers(_ m: Item, _ minimum: Int) -> Bool { minimum == 0 || (followers[m.org] ?? 0) >= minimum }
-    private func isNotable(_ m: Item) -> Bool { m.likes >= Self.popularLikes || hasFollowers(m, minFollowers) }
+    /// Pages without any model files are adverts or announcements. They show up once the files are there.
+    private func isNotable(_ m: Item) -> Bool { m.likes >= Self.popularLikes || (m.hasFiles && hasFollowers(m, minFollowers)) }
 
     struct Snapshot {
         var feed: [Item] = []
@@ -186,10 +206,34 @@ final class Store {
 
     func markAllSeen() {
         // Not the ones still hidden by the followers minimum: they should show up as unread once they pass it.
-        seen.formUnion(items.lazy.filter { self.isNotable($0) && self.isNew($0) }.map(\.id))
+        let marked = Set(items.lazy.filter { self.isNotable($0) && self.isNew($0) }.map(\.id))
+        guard !marked.isEmpty else { return }
+        let shown = unreadCount // hidden variants are marked too, but nobody has seen them
+        seen.formUnion(marked)
         keptUnread = []
         saveSeen()
+        undo = (marked, shown)
+        undoCount += 1
+        let mine = undoCount
+        Task { try? await Task.sleep(for: .seconds(8)); if undoCount == mine { undo = nil } }
     }
+
+    func undoMarkAll() {
+        guard let u = undo?.ids else { return }
+        undo = nil
+        seen.subtract(u)
+        keptUnread.formUnion(u.filter { id in items.contains { $0.id == id && $0.created <= unreadSince } })
+        saveSeen()
+    }
+
+    /// Opens the model's page and marks it as read.
+    func open(_ m: Item, inBackground: Bool = false) {
+        setRead(m, true)
+        let c = NSWorkspace.OpenConfiguration()
+        c.activates = !inBackground
+        NSWorkspace.shared.open(m.url, configuration: c)
+    }
+    func open(id: String) { if let m = items.first(where: { $0.id == id }) { open(m) } }
 
     private func saveSeen() {
         D.set(Array(seen), forKey: "seen")
@@ -205,8 +249,11 @@ final class Store {
     }
 
     private func loadCache() {
-        items = Self.readCache(Self.cacheURL).compactMap(Item.init)
-        guard !items.isEmpty else { return }
+        let raw = Self.readCache(Self.cacheURL)
+        items = raw.compactMap(Item.init)
+        macVersions.add(items)
+        // A cache from before 1.1 doesn't know about files yet, so it is replaced right away.
+        guard raw.contains(where: { $0.hasFiles != nil }) else { return }
         lastUpdated = (try? Self.cacheURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
     }
 
@@ -221,7 +268,7 @@ final class Store {
         guard !lookingUp, max(minFollowers, notifyMinFollowers) > 0 else { return }
         lookingUp = true
         defer { lookingUp = false }
-        let open = items.filter { $0.likes < Self.popularLikes }.sorted { $0.created > $1.created }
+        let open = items.filter { $0.hasFiles && $0.likes < Self.popularLikes }.sorted { $0.created > $1.created }
         let due = followers.due((open.filter { !$0.isVariant } + open.filter(\.isVariant)).map(\.org))
         guard !due.isEmpty else { return }
         followers.add(await Followers.fetch(due, agent: Self.agent))
@@ -247,7 +294,7 @@ final class Store {
         let from = D.object(forKey: "notifyFrom") as? Date ?? .now
         let before = afresh ? [:] : D.dictionary(forKey: "notified") as? [String: Double] ?? [:]
         let worthy = items.filter {
-            !$0.isVariant && ($0.likes >= Self.popularLikes || ($0.created > from && hasFollowers($0, notifyMinFollowers)))
+            !$0.isVariant && ($0.likes >= Self.popularLikes || ($0.hasFiles && $0.created > from && hasFollowers($0, notifyMinFollowers)))
         }
         let (arrived, notified) = Arrivals.pick(worthy, announced: before, now: .now)
         D.set(notified, forKey: "notified")
@@ -262,49 +309,82 @@ final class Store {
 
         var urls: [URL] = []
         for p in Category.allCases.flatMap(\.pipelines) {
-            for s in ["trendingScore", "createdAt", "likes"] {
-                var c = URLComponents(string: "https://huggingface.co/api/models")!
-                c.queryItems = [.init(name: "pipeline_tag", value: p), .init(name: "sort", value: s),
-                                .init(name: "direction", value: "-1"), .init(name: "limit", value: "100")]
-                urls.append(c.url!)
-            }
+            for o in ["trendingScore", "createdAt", "likes"] { urls.append(Self.query(p, sort: o, limit: 100, fields: APIModel.fields)) }
         }
-        let agent = Self.agent
-        let results: [[HFModel]?] = await withTaskGroup(of: [HFModel]?.self) { group in
-            for u in urls {
-                group.addTask {
-                    var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-                    req.setValue(agent, forHTTPHeaderField: "User-Agent")
-                    guard let (data, resp) = try? await URLSession.shared.data(for: req),
-                          (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-                    return try? JSONDecoder().decode([HFModel].self, from: data)
-                }
-            }
-            var out: [[HFModel]?] = []
-            for await r in group { out.append(r) }
-            return out
-        }
+        let results = await Self.load(urls)
         let loaded = results.compactMap { $0 }
         guard loaded.contains(where: { !$0.isEmpty }) else {
             error = "Couldn't reach Hugging Face"
+            failed = true
             return
         }
         let incomplete = loaded.count < results.count
-        if incomplete { error = "Some sources failed to load" }
+        failed = incomplete
+        if incomplete { error = "Some models didn't load, trying again soon" }
         let cache = Self.cacheURL
         // Off the main thread: merging, parsing a few thousand models and writing the cache.
         items = await Task.detached(priority: .utility) {
             var merged: [String: HFModel] = [:]
             // After a partial failure, keep what was there before for the missing parts.
             for r in incomplete ? loaded + [Self.readCache(cache)] : loaded {
-                for m in r where merged[m.id] == nil { merged[m.id] = m }
+                for m in r { merged[m.id] = merged[m.id]?.merged(with: m) ?? m }
             }
             let raw = Array(merged.values)
             if let data = try? JSONEncoder().encode(raw) { try? data.write(to: cache, options: .atomic) }
             return raw.compactMap(Item.init)
         }.value
         lastUpdated = Date()
+        macVersions.add(items)
         await updateFollowers()
         notifyAboutArrivals()
+        await updateMacVersions()
+    }
+
+    private func updateMacVersions() async {
+        guard Date().timeIntervalSince(macVersions.checked) > MacVersions.maxAge else { return }
+        let urls = Category.allCases.flatMap(\.pipelines).flatMap { p in
+            MacVersions.libraries.map { Self.query(p, sort: "likes", limit: 500, library: $0, fields: ["tags", "likes"]) }
+        }
+        let results = await Self.load(urls)
+        guard !results.contains(where: { $0 == nil }) else { return } // tries again next time
+        var new = MacVersions(results.compactMap { $0 }.flatMap { $0 }, checked: .now)
+        new.add(items)
+        macVersions = new
+        new.save(to: Self.macURL)
+    }
+
+    nonisolated private static func query(_ pipeline: String, sort: String, limit: Int, library: String? = nil, fields: [String]) -> URL {
+        var c = URLComponents(string: "https://huggingface.co/api/models")!
+        #if DEBUG
+        if let h = ProcessInfo.processInfo.environment["MODELINBOX_HOST"] { c.host = h } // to see what happens without internet
+        #endif
+        c.queryItems = [.init(name: "pipeline_tag", value: pipeline), .init(name: "sort", value: sort),
+                        .init(name: "direction", value: "-1"), .init(name: "limit", value: "\(limit)")]
+            + (library.map { [.init(name: "filter", value: $0)] } ?? [])
+            + fields.map { .init(name: "expand[]", value: $0) }
+        return c.url!
+    }
+
+    /// Six at a time. Nil for every request that failed. Over the limit, asking on is pointless, so the rest is left out.
+    nonisolated private static func load(_ urls: [URL]) async -> [[HFModel]?] {
+        await withTaskGroup(of: (models: [HFModel]?, limited: Bool).self) { group in
+            var rest = urls[...], out: [[HFModel]?] = []
+            func next() {
+                guard let u = rest.popFirst() else { return }
+                group.addTask {
+                    var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+                    req.setValue(agent, forHTTPHeaderField: "User-Agent")
+                    guard let (data, r) = try? await URLSession.shared.data(for: req), let resp = r as? HTTPURLResponse else { return (nil, false) }
+                    guard resp.statusCode == 200 else { return (nil, resp.statusCode == 429) }
+                    return ((try? JSONDecoder().decode([APIModel].self, from: data))?.map(\.model), false)
+                }
+            }
+            for _ in 0..<6 { next() }
+            for await r in group {
+                out.append(r.models)
+                if r.limited { out += rest.map { _ in nil }; rest = [] } else { next() }
+            }
+            return out
+        }
     }
 }

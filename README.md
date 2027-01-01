@@ -10,7 +10,9 @@ Your inbox for new AI model releases. A free Mac app that shows new open AI mode
 
 - Lists models from Hugging Face by trending, newest or most liked
 - Keeps track of what you've read, like email
-- Filters by type, commercial use, and Mac-ready formats (MLX, Core ML, GGUF)
+- Filters by type, commercial use, and models that run on a Mac (MLX, Core ML, GGUF), including originals that somebody has converted
+- Leaves out pages without any model files, such as adverts and announcements
+- Works from the keyboard: arrow keys to move, Return to open, Space to mark as read or unread
 - Shows models from accounts with 100+ followers right after release, and any model that reaches 20 likes; choose everyone, 10, 100 or 1,000 followers
 - Notifies you about new models, whatever your filters, with its own followers minimum
 
@@ -29,7 +31,7 @@ xcodegen generate
 open ModelInbox.xcodeproj
 ```
 
-Choose your own team under Signing & Capabilities, then run.
+Choose your own team under Signing & Capabilities, then run. The `Tests` scheme checks the logic without opening the app.
 
 ## License
 

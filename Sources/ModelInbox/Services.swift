@@ -7,6 +7,9 @@ import UserNotifications
 final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     static let shared = Notifier()
 
+    /// Opens the model a notification was about.
+    var open: (String) -> Void = { _ in }
+
     func setUp() { UNUserNotificationCenter.current().delegate = self }
 
     enum Permission { case granted, denied, unanswered }
@@ -36,7 +39,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         if items.count == 1 {
             c.title = first.name
             c.subtitle = "\(first.category.rawValue) · \(first.org)"
-            c.body = first.license.label
+            c.body = [first.license.label, first.size.map { "\($0) parameters" }, first.macReady ? "Mac-ready" : nil].compactMap { $0 }.joined(separator: " · ")
+            c.userInfo = ["model": first.id]
         } else {
             c.title = "\(items.count) new models"
             c.body = items.prefix(4).map(\.name).joined(separator: ", ") + (items.count > 4 ? " and more" : "")
@@ -53,7 +57,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse) async {
-        await MainActor.run { Self.showMainWindow() }
+        let id = response.notification.request.content.userInfo["model"] as? String
+        await MainActor.run { if let id { Self.shared.open(id) } else { Self.showMainWindow() } }
     }
 
     /// Re-opens the main window if it was closed (same as clicking the Dock icon).
